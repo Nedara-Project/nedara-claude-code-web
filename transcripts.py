@@ -354,13 +354,29 @@ class EventCache:
 
 # ── Session index ──────────────────────────────────────────────────────────
 
+def _head_records(fh):
+    """The first records worth parsing, read whole, up to about HEAD_BYTES of them.
+
+    A first message with attachments can be a single record of several hundred KB,
+    and so can a skipped queue-operation before it: cutting the file at HEAD_BYTES
+    would lose the session's cwd and hide it.
+    """
+    skip = tuple(p.encode() for p in _SKIP_PREFIXES)
+    read = 0
+    for raw in fh:
+        if not raw.startswith(b'{') or raw.startswith(skip):
+            continue
+        if read >= HEAD_BYTES:
+            break
+        read += len(raw)
+        yield raw
+
+
 def _first_prompt_and_cwd(path):
     cwd, prompt, branch, created, entrypoint, root = '', '', '', '', '', ''
     with open(path, 'rb') as fh:
-        chunk = fh.read(HEAD_BYTES)
-    for raw in chunk.split(b'\n'):
-        if not raw.startswith(b'{') or raw.startswith(tuple(p.encode() for p in _SKIP_PREFIXES)):
-            continue
+        records = list(_head_records(fh))
+    for raw in records:
         try:
             rec = json.loads(raw)
         except ValueError:
