@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
     PermissionResultAllow,
@@ -143,6 +144,7 @@ class Runner:
         self.pending = {}
         self.last_activity = time.time()
         self.task = None
+        self.reader = None
         self.cost = None
 
     @property
@@ -199,36 +201,59 @@ class Runner:
     async def connect(self, options):
         self.client = ClaudeSDKClient(options)
         await self.client.connect()
+        # Read the CLI for as long as it is connected, not only during a turn. One prompt can
+        # end in several results (a finished background task wakes the session for another
+        # turn), and output nobody reads fills the SDK buffer, which then stops reading control
+        # responses too: set_permission_mode/set_model on the next prompt time out.
+        self.reader = asyncio.ensure_future(self._read())
 
     async def send(self, prompt):
         """Start a turn; `prompt` is a string or a list of content blocks (attachments)."""
         self.set_state('busy')
-        self.task = asyncio.ensure_future(self._consume(prompt))
+        self.task = asyncio.ensure_future(self._query(prompt))
 
-    async def _consume(self, prompt):
+    async def _query(self, prompt):
         try:
             if isinstance(prompt, list):
                 await self.client.query(_single_message(prompt))
             else:
                 await self.client.query(prompt)
-            async for message in self.client.receive_response():
-                if isinstance(message, StreamEvent):
-                    self._forward_stream(message.event)
-                elif isinstance(message, RateLimitEvent):
-                    self.manager.on_usage(usage_from_rate_limit(message.rate_limit_info))
-                elif isinstance(message, ResultMessage):
-                    self.cost = message.total_cost_usd
-                    error = None
-                    if message.is_error:
-                        error = '; '.join(message.errors or []) or message.result or 'The turn ended with an error.'
-                    self.set_state('idle', cost=self.cost, error=error, interrupted=(message.terminal_reason or '').startswith('aborted'))
+        except Exception as exc:  # noqa: BLE001 - reported to the user, then the runner is dropped
+            log.exception('Session %s failed to send', self.session_id)
+            await self._fail(str(exc) or exc.__class__.__name__)
+
+    async def _read(self):
+        try:
+            async for message in self.client.receive_messages():
+                self._handle(message)
         except Exception as exc:  # noqa: BLE001 - reported to the user, then the runner is dropped
             log.exception('Session %s failed', self.session_id)
-            self.set_state('error', error=str(exc) or exc.__class__.__name__)
-            await self.manager._drop(self)
+            await self._fail(str(exc) or exc.__class__.__name__)
         else:
-            if self.state == 'busy':
-                self.set_state('idle', cost=self.cost)
+            await self._fail('Claude Code stopped.')
+
+    def _handle(self, message):
+        self.last_activity = time.time()
+        if isinstance(message, (StreamEvent, AssistantMessage)):
+            if message.parent_tool_use_id is None and self.state == 'idle':
+                # A turn the CLI started on its own, e.g. after a background task finished.
+                self.set_state('busy')
+            if isinstance(message, StreamEvent):
+                self._forward_stream(message.event)
+        elif isinstance(message, RateLimitEvent):
+            self.manager.on_usage(usage_from_rate_limit(message.rate_limit_info))
+        elif isinstance(message, ResultMessage):
+            self.cost = message.total_cost_usd
+            error = None
+            if message.is_error:
+                error = '; '.join(message.errors or []) or message.result or 'The turn ended with an error.'
+            self.set_state('idle', cost=self.cost, error=error, interrupted=(message.terminal_reason or '').startswith('aborted'))
+
+    async def _fail(self, error):
+        if self.manager.runners.get(self.session_id) is not self:
+            return  # already closed
+        self.set_state('error', error=error)
+        await self.manager._drop(self)
 
     def _forward_stream(self, event):
         etype = event.get('type')
@@ -263,8 +288,11 @@ class Runner:
 
     async def close(self):
         await self.interrupt()
-        if self.task and not self.task.done():
-            self.task.cancel()
+        current = asyncio.current_task()
+        for task in (self.task, self.reader):
+            # The failing task closes its own runner: cancelling it would abort the disconnect.
+            if task and task is not current and not task.done():
+                task.cancel()
         if self.client:
             try:
                 await self.client.disconnect()
