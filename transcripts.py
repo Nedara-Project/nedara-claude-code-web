@@ -31,6 +31,8 @@ _REMINDER_RE = re.compile(r'<system-reminder>.*?</system-reminder>', re.S)
 _COMMAND_RE = re.compile(r'<command-name>(.*?)</command-name>.*?(?:<command-args>(.*?)</command-args>)?', re.S)
 _STDOUT_RE = re.compile(r'<local-command-(stdout|stderr)>(.*?)</local-command-\1>', re.S)
 _PASTE_RE = re.compile(r'<pasted_content[^>]*>\n?(.*?)\n?</pasted_content[^>]*>', re.S)
+_ATTACHED_RE = re.compile(r'\n*<attached-files>\n(.*?)\n</attached-files>', re.S)
+_ATTACHED_LINE_RE = re.compile(r'^- (/.+) \(([^()]*), (image, also shown inline|file)\)$')
 _UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 
 
@@ -159,6 +161,24 @@ def _clean_user_text(text):
     return text, None
 
 
+def _split_attachments(text):
+    """Remove the note listing web attachments; return (text, [attachment])."""
+    attachments = []
+
+    def collect(match):
+        for line in match.group(1).splitlines():
+            item = _ATTACHED_LINE_RE.match(line.strip())
+            if item:
+                path = item.group(1)
+                attachments.append({
+                    'name': path.rsplit('/', 1)[-1], 'path': path, 'size': item.group(2),
+                    'inline': item.group(3) != 'file',
+                })
+        return ''
+
+    return _ATTACHED_RE.sub(collect, text or '').strip(), attachments
+
+
 def _segments(text):
     """Split user text into plain parts and pasted blocks (shown collapsed)."""
     segments, last = [], 0
@@ -231,15 +251,18 @@ def record_to_events(rec):
             elif btype == 'image':
                 images += 1
         if texts or images:
-            text, kind = _clean_user_text('\n'.join(texts))
+            text, attachments = _split_attachments('\n'.join(texts))
+            # Inline images of web attachments are listed with the attachments.
+            images = max(0, images - sum(1 for a in attachments if a['inline']))
+            text, kind = _clean_user_text(text)
             if text.startswith('[Request interrupted by user'):
                 events.append({'t': 'notice', 'id': uid, 'ts': ts, 'level': 'warning', 'text': 'Interrupted by user'})
             elif kind == 'stdout':
                 events.append({'t': 'notice', 'id': uid, 'ts': ts, 'level': 'info', 'text': text[:2000]})
-            elif text or images:
+            elif text or images or attachments:
                 events.append({
                     't': 'user', 'id': uid, 'ts': ts, 'segments': _segments(text),
-                    'images': images, 'command': kind == 'command',
+                    'images': images, 'command': kind == 'command', 'attachments': attachments,
                 })
         return events
 
@@ -393,7 +416,10 @@ def _first_prompt_and_cwd(path):
             if isinstance(content, list):
                 content = '\n'.join(b.get('text', '') for b in content if b.get('type') == 'text')
             if isinstance(content, str):
+                content, attachments = _split_attachments(content)
                 prompt, _ = _clean_user_text(_PASTE_RE.sub(' [pasted text] ', content))
+                if not prompt and attachments:
+                    prompt = 'Attached ' + ', '.join(a['name'] for a in attachments)
         if cwd and prompt and entrypoint and root:
             break
     return cwd, prompt, branch, created, entrypoint, root

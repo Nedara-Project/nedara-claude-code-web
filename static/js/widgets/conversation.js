@@ -47,12 +47,26 @@ function section(title, content) {
     return render('tool_section', { title, content });
 }
 
+function attachmentsHtml(attachments) {
+    if (!attachments?.length) return '';
+    const items = attachments.map((a) => {
+        const url = `/api/attachment?path=${encodeURIComponent(a.path)}`;
+        if (a.inline) return render('ev_user_image', { url, name: a.name });
+        return render('ev_user_file', { url, name: a.name, size: a.size, icon: icon('file', 'size-4') });
+    }).join('');
+    return `<div class="flex flex-wrap justify-end gap-1.5">${items}</div>`;
+}
+
 export function createConversation() {
     return Nedara.createWidget({
         selector: '#conversation',
         events: {
             'click [data-pane]': '_onPaneButton',
             'submit [data-question-form]': '_onQuestionSubmit',
+            'dragenter #conv-root': '_onDragEnter',
+            'dragover #conv-root': '_onDragOver',
+            'dragleave #conv-root': '_onDragLeave',
+            'drop #conv-root': '_onDrop',
         },
 
         start: function () {
@@ -61,7 +75,10 @@ export function createConversation() {
             this.start_ = 0;
             this.loadToken = 0;
             this.plan = null;
-            this.$selector.html(render('conversation_shell', { iconMenu: icon('menu'), iconDown: icon('down') }));
+            this.scrollMemory = new Map();
+            this.$selector.html(render('conversation_shell', {
+                iconMenu: icon('menu'), iconDown: icon('down'), iconAttach: icon('paperclip', 'size-6'),
+            }));
             this.scroller = this.$selector.find('#conv-scroll').get(0);
             this.body = this.$selector.find('#conv-body').get(0);
             this.scroller.addEventListener('scroll', () => this._onScroll(), { passive: true });
@@ -80,6 +97,16 @@ export function createConversation() {
             bus.on('composer:failed', () => {
                 this.body.querySelectorAll('.recap-actions button').forEach((b) => { b.disabled = false; });
             });
+            bus.on('tab:closed', (id) => this.scrollMemory.delete(id));
+            // Attachments deleted after the retention period: say so instead of a broken image.
+            document.addEventListener('error', (ev) => {
+                const img = ev.target;
+                if (img?.tagName === 'IMG' && img.dataset.attachment) {
+                    img.closest('a').replaceWith(toNode(render('ev_user_file', {
+                        url: '#', name: img.dataset.attachment, size: 'deleted', icon: icon('file', 'size-4'),
+                    })));
+                }
+            }, true);
         },
 
         // ── Routing ────────────────────────────────────────────────────────
@@ -113,7 +140,10 @@ export function createConversation() {
         },
 
         _leave: function () {
-            if (this.session) store.socket.emit('unsubscribe', {});
+            if (this.session) {
+                store.socket.emit('unsubscribe', {});
+                this.scrollMemory.set(this.session.id, { top: this.scroller.scrollTop, bottom: this._nearBottom() });
+            }
             this.session = null;
             this.plan = null;
             this.toolEls = new Map();
@@ -165,7 +195,15 @@ export function createConversation() {
             data.pending.forEach((request) => this._addPermission(request));
             this._syncWorking();
             this._subscribe();
-            this._scrollToBottom();
+            const memory = this.scrollMemory.get(id);
+            this.scrollMemory.delete(id);
+            if (memory && !memory.bottom && !retry) {
+                // Back to a tab: where the reader left it.
+                requestAnimationFrame(() => { this.scroller.scrollTop = memory.top; });
+                this._showJump(true);
+            } else {
+                this._scrollToBottom();
+            }
             bus.emit('composer:context', { mode: 'session', session: this.session });
             bus.emit('session:loaded', this.session);
         },
@@ -229,9 +267,10 @@ export function createConversation() {
         _renderActions: function () {
             if (!this.session) return;
             this.$selector.find('#conv-actions').html(render('conversation_actions', {
-                iconDiff: icon('diff'), iconFolder: icon('folder'), iconInfo: icon('info'),
+                iconDiff: icon('diff'), iconFolder: icon('folder'), iconInfo: icon('info'), iconTerminal: icon('terminal'),
                 changes: String(store.pane === 'changes'), files: String(store.pane === 'files'),
-                info: String(store.pane === 'info'), filesHidden: store.config.file_viewer ? '' : 'hidden',
+                terminal: String(store.pane === 'terminal'), info: String(store.pane === 'info'),
+                filesHidden: store.config.file_viewer ? '' : 'hidden', terminalHidden: store.config.terminal ? '' : 'hidden',
             }));
         },
 
@@ -319,9 +358,11 @@ export function createConversation() {
                     return render(event.command ? 'ev_user_command' : 'ev_user_text', { text: seg.text });
                 }).join('');
                 if (event.images) {
-                    body += `<div class="text-[12.5px] text-ink-2 flex items-center gap-1.5">${icon('file', 'size-3.5')}${event.images} image${event.images > 1 ? 's' : ''}</div>`;
+                    body += `<div class="text-[12.5px] text-ink-2 flex items-center gap-1.5">${icon('image', 'size-3.5')}${event.images} image${event.images > 1 ? 's' : ''}</div>`;
                 }
-                return toNode(render('ev_user', { id: event.id, body }));
+                const files = attachmentsHtml(event.attachments);
+                if (!body) return toNode(render('ev_user_attachments', { id: event.id, files }));
+                return toNode(render('ev_user', { id: event.id, body, files }));
             }
             case 'text':
                 this._clearStream();
@@ -628,6 +669,37 @@ export function createConversation() {
 
         _onPaneButton: function (ev) {
             bus.emit('pane:toggle', ev.currentTarget.dataset.pane);
+        },
+
+        // ── Drop files to attach them ──────────────────────────────────────
+
+        _acceptsFiles: function (ev) {
+            return !store.config.read_only && [...(ev.dataTransfer?.types || [])].includes('Files');
+        },
+
+        _onDragEnter: function (ev) {
+            if (!this._acceptsFiles(ev)) return;
+            ev.preventDefault();
+            this.$selector.find('#drop-overlay').removeClass('hidden');
+        },
+
+        _onDragOver: function (ev) {
+            if (!this._acceptsFiles(ev)) return;
+            ev.preventDefault();
+            ev.dataTransfer.dropEffect = 'copy';
+            this.$selector.find('#drop-overlay').removeClass('hidden');
+        },
+
+        _onDragLeave: function (ev) {
+            const root = this.$selector.find('#conv-root').get(0);
+            if (!root.contains(ev.relatedTarget)) this.$selector.find('#drop-overlay').addClass('hidden');
+        },
+
+        _onDrop: function (ev) {
+            this.$selector.find('#drop-overlay').addClass('hidden');
+            if (!this._acceptsFiles(ev)) return;
+            ev.preventDefault();
+            bus.emit('composer:attach', [...ev.dataTransfer.files]);
         },
     });
 }

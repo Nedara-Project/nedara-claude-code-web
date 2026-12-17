@@ -7,6 +7,10 @@ const files = [
     ['node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', 'static/fonts/inter-latin.woff2'],
     ['node_modules/@fontsource-variable/inter/files/inter-latin-ext-wght-normal.woff2', 'static/fonts/inter-latin-ext.woff2'],
     ['node_modules/@fontsource-variable/inter/LICENSE', 'static/fonts/LICENSE-Inter.txt'],
+    ['node_modules/@xterm/xterm/lib/xterm.mjs', 'static/js/lib/xterm/xterm.mjs'],
+    ['node_modules/@xterm/xterm/css/xterm.css', 'static/js/lib/xterm/xterm.css'],
+    ['node_modules/@xterm/xterm/LICENSE', 'static/js/lib/xterm/LICENSE'],
+    ['node_modules/@xterm/addon-fit/lib/addon-fit.mjs', 'static/js/lib/xterm/addon-fit.mjs'],
 ];
 
 for (const [from, to] of files) {

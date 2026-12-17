@@ -270,6 +270,71 @@
         @apply text-info/80 py-0.5;
     }
 
+    /* Tabs of open sessions, above the conversation. */
+    .tab-bar {
+        background: var(--glass);
+        @apply backdrop-blur-2xl backdrop-saturate-[1.8] relative z-20 flex items-center gap-1 h-10 shrink-0 px-2 border-b border-hairline;
+    }
+    .tab-strip {
+        @apply flex items-center gap-1 min-w-0 overflow-x-auto;
+        scrollbar-width: none;
+    }
+    .tab {
+        @apply relative flex items-center gap-1.5 shrink-0 w-[184px] max-w-[42vw] h-7 rounded-lg pl-2.5 pr-1 text-[12.5px] font-medium text-ink-2 hover:bg-fill hover:text-ink transition-colors duration-150 select-none;
+    }
+    .tab[aria-selected="true"] {
+        @apply bg-surface text-ink shadow-[0_1px_3px_rgb(0_0_0/0.12)];
+    }
+    .tab-close {
+        @apply inline-flex items-center justify-center size-5 shrink-0 rounded-md text-ink-3 hover:bg-fill-strong hover:text-ink opacity-0 transition-opacity;
+    }
+    .tab:hover .tab-close, .tab[aria-selected="true"] .tab-close, .tab:focus-visible .tab-close {
+        @apply opacity-100;
+    }
+    @media (hover: none) {
+        .tab-close { @apply opacity-100; }
+    }
+    .tab-badge {
+        @apply inline-flex items-center justify-center size-4 shrink-0 rounded-full bg-accent text-white text-[10px] font-bold;
+    }
+
+    /* Attached files, in the composer and in sent messages. */
+    .attachment-chip {
+        @apply inline-flex items-center gap-2 max-w-full rounded-xl border border-hairline bg-surface pl-1.5 pr-3 py-1.5 hover:bg-fill transition-colors;
+    }
+    .attachment-chip[data-state="uploading"] {
+        @apply opacity-70;
+    }
+
+    /* File manager rows: actions on hover, always on touch screens. */
+    .file-row .file-actions {
+        @apply hidden;
+    }
+    .file-row:hover .file-actions, .file-row:focus-within .file-actions {
+        @apply flex;
+    }
+    .file-row:hover .file-meta {
+        @apply hidden;
+    }
+    @media (hover: none) {
+        .file-row .file-actions { @apply flex; }
+        .file-row .file-meta { @apply hidden; }
+    }
+    .drop-target {
+        @apply outline-2 outline-dashed outline-accent -outline-offset-8 bg-accent-soft/40;
+    }
+
+    .term-host {
+        @apply px-2 pt-2 pb-1;
+        background: #fbfbfd;
+    }
+    .dark .term-host {
+        background: #111113;
+    }
+    .term-host .xterm {
+        height: 100%;
+    }
+
     .pane-enter {
         animation: slide-in 0.35s var(--ease-apple);
     }
@@ -315,6 +380,18 @@
     }
     .prose-chat td {
         @apply border-b border-hairline px-3 py-2 align-top;
+    }
+}
+
+/* Wider side pane (terminal, long files). Unlayered, so it wins over the width utilities. */
+@media (min-width: 640px) {
+    #pane.pane-wide {
+        width: min(980px, 92vw);
+    }
+}
+@media (min-width: 1280px) {
+    #pane.pane-wide {
+        width: min(980px, 52vw);
     }
 }
 

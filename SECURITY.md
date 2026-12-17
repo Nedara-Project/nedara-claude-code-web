@@ -35,7 +35,9 @@ app like SSH access to your account.
 
 **Browser**
 - Strict Content-Security-Policy: scripts, styles, fonts and connections from the app's own
-  origin only. No inline script, no `eval`, no CDN.
+  origin only. No inline script, no `eval`, no CDN. The only inline style allowed is an
+  empty `<style>` element (by its hash): the terminal (xterm.js) creates them empty and its
+  rules go through the CSSOM instead.
 - `X-Frame-Options: DENY` / `frame-ancestors 'none'`, `nosniff`, `no-referrer`,
   `Cross-Origin-Opener-Policy`, `no-store` on pages and API answers.
 - Every state-changing request needs a CSRF token.
@@ -52,17 +54,37 @@ app like SSH access to your account.
 - Unanswered permission requests are denied after `permission_timeout`.
 - A session held by another Claude process (Desktop, a terminal) is never written to. It
   is continued in a fork instead.
-- `read_only = 1` turns every write path off.
+- `read_only = 1` turns every write path off: sending, attachments, the file manager's
+  write operations and the terminal.
 
 **Files**
-- The file browser is read-only, confined to the session folder, size-capped, and never
-  shows files matching the deny list (`.env`, keys, certificates, SSH keys, `.netrc`,
-  `.pgpass`, credentials…).
+- The file browser is confined to the session folder (symlinks resolved, `..` refused),
+  size-capped, and never shows files matching the deny list (`.env`, keys, certificates,
+  SSH keys, `.netrc`, `.pgpass`, credentials…).
+- Its write operations (`file_manager = 1`, the default) stay inside the session folder
+  too, and never read, create, overwrite, rename or delete a file of the deny list, nor a
+  folder holding one. Renaming or deleting a symlink acts on the link, not its target.
+  Uploads are size-limited (`upload_max_mb`). Every write is in the audit log.
+- Message attachments are stored in `data/uploads/` (`0700` folders, `0600` files), deleted
+  after `upload_retention_days`, and given to the Claude CLI with `--add-dir` so it can read
+  them. The app serves them back only from that folder, images inline and anything else
+  as a download.
 - `git` runs without a shell, with a timeout and an output cap.
 
+**Terminal**
+- The terminal is a real shell as the user running the app, in the session folder. It
+  gives whoever signs in the same power Claude already has through its tools, without the
+  permission prompts: keep it in mind when you choose who can reach the app, and set
+  `[terminal] enabled = 0` if you do not want it.
+- Shells only start from an authenticated WebSocket, for a known session, inside the
+  allowed roots, up to `max_terminals` at once. The Claude token and API key of the app
+  are not passed to them. Opening and stopping a shell is audited (not what is typed).
+- Shells stop with the app.
+
 **Traces**
-- `data/audit.log` records the setup, sign-ins (successful and failed), prompts sent (length only, not
-  their content), permission decisions, interrupts and security changes.
+- `data/audit.log` records the setup, sign-ins (successful and failed), prompts sent (length
+  and number of attachments only, not their content), permission decisions, interrupts,
+  file manager writes, terminals opened and stopped, and security changes.
 - `data/` is created with `0700` permissions, its secret files (password hash, TOTP secret,
   cookie key, Claude token) with `0600`.
 

@@ -185,7 +185,10 @@ def csrf_valid(session, token):
 CSP = '; '.join([
     "default-src 'self'",
     "script-src 'self'",
-    "style-src 'self'",
+    # The hash is the one of an empty stylesheet: xterm.js inserts its <style>
+    # elements empty (their rules are applied through the CSSOM, see
+    # static/js/widgets/terminal.js). Any content in them is still refused.
+    "style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='",
     "img-src 'self' data:",
     "font-src 'self'",
     "connect-src 'self'",

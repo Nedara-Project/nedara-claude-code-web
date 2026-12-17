@@ -79,11 +79,19 @@ class Config:
     idle_disconnect_minutes: int = 30
 
     file_viewer: bool = True
+    file_manager: bool = True
     file_max_kb: int = 512
+    upload_max_mb: int = 25
+    upload_retention_days: int = 30
     file_denylist: list = field(default_factory=lambda: [
         '.env', '.env.*', '*.key', '*.pem', '*.p12', '*.pfx', 'id_rsa*', 'id_ed25519*',
         '.netrc', '.pgpass', '*.kdbx', '.credentials.json', 'credentials*',
     ])
+
+    terminal: bool = True
+    terminal_shell: str = ''
+    terminal_scrollback_kb: int = 256
+    terminal_max: int = 16
 
     max_login_attempts: int = 5
     lockout_minutes: int = 15
@@ -92,6 +100,10 @@ class Config:
     @property
     def is_loopback(self):
         return _is_loopback(self.host)
+
+    @property
+    def uploads_dir(self):
+        return self.data_dir / 'uploads'
 
     @property
     def projects_dir(self):
@@ -168,10 +180,19 @@ def load_config(path=CONFIG_PATH):
 
     f = parser['files'] if parser.has_section('files') else {}
     cfg.file_viewer = f.get('file_viewer', '1').strip() == '1'
+    cfg.file_manager = cfg.file_viewer and f.get('file_manager', '1').strip() == '1'
     cfg.file_max_kb = int(f.get('file_max_kb', cfg.file_max_kb))
+    cfg.upload_max_mb = int(f.get('upload_max_mb', cfg.upload_max_mb))
+    cfg.upload_retention_days = int(f.get('upload_retention_days', cfg.upload_retention_days))
     extra = _split(f.get('denylist', ''))
     if extra:
         cfg.file_denylist = cfg.file_denylist + extra
+
+    t = parser['terminal'] if parser.has_section('terminal') else {}
+    cfg.terminal = t.get('enabled', '1').strip() == '1'
+    cfg.terminal_shell = t.get('shell', '').strip()
+    cfg.terminal_scrollback_kb = int(t.get('scrollback_kb', cfg.terminal_scrollback_kb))
+    cfg.terminal_max = int(t.get('max_terminals', cfg.terminal_max))
 
     sec = parser['security'] if parser.has_section('security') else {}
     cfg.max_login_attempts = int(sec.get('max_login_attempts', cfg.max_login_attempts))

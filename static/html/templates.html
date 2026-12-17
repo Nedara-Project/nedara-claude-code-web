@@ -94,8 +94,23 @@
     <div class="px-4 py-10 text-center text-[13px] text-ink-3">{{text}}</div>
 </template>
 
+<!-- ── Tabs ──────────────────────────────────────────────────────────── -->
+<template id="tab_bar">
+    <div class="tab-strip" role="tablist" aria-label="Open sessions">{{{tabs}}}</div>
+    <button class="icon-btn size-7 shrink-0 {{newHidden}}" data-js-function="_onNewTab" aria-label="New session tab" title="New session (N)">{{{iconNew}}}</button>
+</template>
+
+<template id="tab_item">
+    <div class="tab" role="tab" tabindex="0" data-tab-id="{{id}}" aria-selected="{{selected}}" title="{{tooltip}}">
+        {{{status}}}
+        <span class="truncate flex-1">{{title}}</span>
+        <button class="tab-close" data-tab-close aria-label="Close tab" title="Close tab">{{{iconClose}}}</button>
+    </div>
+</template>
+
 <!-- ── Conversation ────────────────────────────────────────────────────── -->
 <template id="conversation_shell">
+    <div id="conv-root" class="relative flex-1 min-h-0 flex flex-col">
     <header class="glass absolute top-0 inset-x-0 z-20 h-14 flex items-center gap-2 px-3 md:px-5 border-b border-hairline">
         <button class="icon-btn md:hidden" data-js-function="_onMenu" aria-label="Open sidebar">{{{iconMenu}}}</button>
         <div id="conv-heading" class="min-w-0 flex-1"></div>
@@ -110,6 +125,10 @@
         </div>
         <div id="dock-notices" class="space-y-2 mb-2"></div>
         <div id="composer"></div>
+    </div>
+    <div id="drop-overlay" class="hidden absolute inset-2 z-30 rounded-3xl border-2 border-dashed border-accent bg-accent-soft/80 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-accent-ink pointer-events-none">
+        {{{iconAttach}}}<span class="text-[15px] font-semibold">Drop files to attach them</span>
+    </div>
     </div>
 </template>
 
@@ -127,6 +146,7 @@
 <template id="conversation_actions">
     <button class="icon-btn" data-pane="changes" aria-pressed="{{changes}}" title="Changes">{{{iconDiff}}}</button>
     <button class="icon-btn {{filesHidden}}" data-pane="files" aria-pressed="{{files}}" title="Files">{{{iconFolder}}}</button>
+    <button class="icon-btn {{terminalHidden}}" data-pane="terminal" aria-pressed="{{terminal}}" title="Terminal">{{{iconTerminal}}}</button>
     <button class="icon-btn" data-pane="info" aria-pressed="{{info}}" title="Session info">{{{iconInfo}}}</button>
 </template>
 
@@ -145,9 +165,30 @@
 </template>
 
 <template id="ev_user">
-    <div class="flex justify-end pt-6 fade-up" data-ev="{{id}}">
+    <div class="flex flex-col items-end gap-1.5 pt-6 fade-up" data-ev="{{id}}">
+        {{{files}}}
         <div class="max-w-[85%] rounded-[20px] rounded-br-md bg-fill-strong/70 px-4 py-2.5 text-[15px] leading-[1.55] space-y-2">{{{body}}}</div>
     </div>
+</template>
+
+<template id="ev_user_attachments">
+    <div class="flex flex-col items-end pt-6 fade-up" data-ev="{{id}}">{{{files}}}</div>
+</template>
+
+<template id="ev_user_image">
+    <a href="{{url}}" target="_blank" rel="noopener" class="block rounded-xl overflow-hidden border border-hairline hover:opacity-90 transition-opacity" title="{{name}}">
+        <img src="{{url}}" alt="{{name}}" data-attachment="{{name}}" class="block max-h-44 max-w-[260px] object-cover" loading="lazy">
+    </a>
+</template>
+
+<template id="ev_user_file">
+    <a href="{{url}}" class="attachment-chip" title="{{name}}" download>
+        <span class="flex items-center justify-center size-8 rounded-md bg-fill text-ink-3 shrink-0">{{{icon}}}</span>
+        <span class="min-w-0 flex flex-col leading-tight">
+            <span class="truncate text-[13px] font-medium text-ink">{{name}}</span>
+            <span class="text-[11.5px] text-ink-3">{{size}}</span>
+        </span>
+    </a>
 </template>
 
 <template id="ev_user_text">
@@ -324,8 +365,11 @@
 <!-- ── Composer ────────────────────────────────────────────────────────── -->
 <template id="composer_shell">
     <form id="composer-form" class="relative rounded-[22px] bg-surface border border-hairline shadow-float transition-shadow focus-within:border-hairline-strong">
+        <div id="composer-attachments" class="hidden flex flex-wrap gap-1.5 px-3 pt-3"></div>
+        <input type="file" id="composer-file" class="hidden" multiple>
         <textarea id="composer-input" rows="1" class="block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] leading-[1.5] outline-none placeholder:text-ink-3 max-h-[40vh]" placeholder="{{placeholder}}"></textarea>
         <div class="flex items-center gap-1 px-2 pb-2 pt-1 min-w-0">
+            <button type="button" class="icon-btn size-7 shrink-0 {{attachHidden}}" data-js-function="_onAttach" aria-label="Attach files" title="Attach files (or paste, or drop them)">{{{iconAttach}}}</button>
             <button type="button" id="composer-folder" class="btn-ghost h-7 px-2.5 text-[12px] max-w-[45%] {{folderHidden}}" data-js-function="_onPickFolder" title="Working folder">{{{iconFolder}}}<span class="truncate">{{folder}}</span></button>
             <button type="button" class="picker max-w-[34%]" data-picker="model" aria-haspopup="listbox" aria-expanded="false" title="Model"><span class="truncate"></span>{{{chevron}}}</button>
             <button type="button" class="picker hidden sm:inline-flex" data-picker="effort" aria-haspopup="listbox" aria-expanded="false" title="Effort"><span class="truncate"></span>{{{chevron}}}</button>
@@ -334,6 +378,17 @@
         </div>
     </form>
     <p class="hidden md:block text-center text-[11.5px] text-ink-3 mt-2">{{hint}}</p>
+</template>
+
+<template id="composer_attachment">
+    <div class="attachment-chip pr-1.5" data-state="{{state}}">
+        {{{preview}}}
+        <span class="min-w-0 flex flex-col leading-tight">
+            <span class="truncate text-[12.5px] font-medium text-ink max-w-[180px]" title="{{name}}">{{name}}</span>
+            <span class="text-[11px] text-ink-3">{{meta}}</span>
+        </span>
+        <button type="button" class="icon-btn size-6 shrink-0" data-js-function="_onRemoveAttachment" data-key="{{key}}" aria-label="Remove {{name}}" title="Remove">{{{iconClose}}}</button>
+    </div>
 </template>
 
 <template id="picker_menu">
@@ -356,13 +411,15 @@
 <!-- ── Side pane ───────────────────────────────────────────────────────── -->
 <template id="pane_shell">
     <div class="flex items-center gap-2 h-14 px-3 border-b border-hairline shrink-0">
-        <div class="segmented" role="tablist">
+        <div class="segmented min-w-0 overflow-x-auto" role="tablist">
             <button role="tab" data-tab="changes" aria-selected="{{changes}}">Changes</button>
             <button role="tab" data-tab="files" aria-selected="{{files}}" class="{{filesHidden}}">Files</button>
+            <button role="tab" data-tab="terminal" aria-selected="{{terminal}}" class="{{terminalHidden}}">Terminal</button>
             <button role="tab" data-tab="info" aria-selected="{{info}}">Info</button>
         </div>
-        <button class="icon-btn ml-auto" data-js-function="_onRefresh" title="Refresh">{{{iconRefresh}}}</button>
-        <button class="icon-btn" data-js-function="close" title="Close">{{{iconClose}}}</button>
+        <button class="icon-btn ml-auto shrink-0 {{refreshHidden}}" data-js-function="_onRefresh" title="Refresh">{{{iconRefresh}}}</button>
+        <button class="icon-btn shrink-0 hidden sm:inline-flex" data-js-function="_onWide" title="{{wideLabel}}">{{{iconWide}}}</button>
+        <button class="icon-btn shrink-0" data-js-function="close" title="Close">{{{iconClose}}}</button>
     </div>
     <div id="pane-body" class="flex-1 overflow-y-auto p-4"></div>
 </template>
@@ -394,17 +451,33 @@
 
 <template id="pane_files">
     <div class="space-y-3">
-        <div class="flex items-center gap-1 text-[12.5px] text-ink-2 flex-wrap">{{{crumbs}}}</div>
+        <div class="flex items-start gap-2">
+            <div class="flex-1 min-w-0 flex items-center gap-1 text-[12.5px] text-ink-2 flex-wrap">{{{crumbs}}}</div>
+            <div class="flex items-center gap-0.5 shrink-0 -mt-1 {{toolsHidden}}">
+                <button class="icon-btn" data-js-function="_onUpload" title="Upload files here">{{{iconUpload}}}</button>
+                <button class="icon-btn" data-js-function="_onNewFolder" title="New folder">{{{iconFolderPlus}}}</button>
+                <button class="icon-btn" data-js-function="_onNewFile" title="New file">{{{iconFilePlus}}}</button>
+                <input type="file" id="pane-upload-input" class="hidden" multiple>
+            </div>
+        </div>
         <ul class="card divide-y divide-hairline overflow-hidden">{{{entries}}}</ul>
+        <p class="text-center text-[11.5px] text-ink-3">{{dropHint}}</p>
     </div>
 </template>
 
 <template id="file_row">
-    <li>
-        <button class="w-full flex items-center gap-2.5 px-3 h-9 text-[13px] text-left hover:bg-fill {{cls}}" data-js-function="_onFileClick" data-path="{{path}}" data-dir="{{dir}}">
-            <span class="text-ink-3">{{{icon}}}</span><span class="truncate">{{name}}</span>
+    <li class="file-row group flex items-center hover:bg-fill {{cls}}">
+        <button class="flex-1 min-w-0 flex items-center gap-2.5 pl-3 pr-2 h-10 text-[13px] text-left" data-js-function="_onFileClick" data-path="{{path}}" data-dir="{{dir}}">
+            <span class="text-ink-3 shrink-0">{{{icon}}}</span>
+            <span class="truncate">{{name}}</span>
+            <span class="ml-auto shrink-0 pl-2 text-[11.5px] text-ink-3 tabular-nums file-meta">{{meta}}</span>
         </button>
+        <div class="file-actions flex items-center pr-1.5">{{{actions}}}</div>
     </li>
+</template>
+
+<template id="file_action">
+    <button class="icon-btn size-7" data-js-function="_onFileAction" data-file-action data-action="{{action}}" data-path="{{path}}" data-dir="{{dir}}" title="{{label}}" aria-label="{{label}}">{{{icon}}}</button>
 </template>
 
 <template id="crumb">
@@ -413,13 +486,43 @@
 
 <template id="pane_file">
     <div class="space-y-3">
-        <div class="flex items-center gap-2">
-            <button class="icon-btn" data-js-function="_onFileClick" data-path="{{parent}}" data-dir="1" title="Back">{{{iconBack}}}</button>
-            <span class="font-mono text-[12.5px] truncate" title="{{path}}">{{path}}</span>
-            <span class="ml-auto text-[12px] text-ink-3 shrink-0">{{size}}</span>
+        <div class="flex items-center gap-1">
+            <button class="icon-btn shrink-0" data-js-function="_onFileClick" data-path="{{parent}}" data-dir="1" title="Back">{{{iconBack}}}</button>
+            <span class="font-mono text-[12.5px] truncate ml-1" title="{{path}}">{{path}}</span>
+            <span class="ml-auto pl-2 text-[12px] text-ink-3 shrink-0">{{size}}</span>
+            <button class="icon-btn shrink-0" data-js-function="_onFileMention" title="Mention in the message">{{{iconAt}}}</button>
+            <button class="icon-btn shrink-0" data-js-function="_onFileDownload" title="Download">{{{iconDownload}}}</button>
+            <button class="icon-btn shrink-0 {{editHidden}}" data-js-function="_onFileEdit" title="Edit">{{{iconEdit}}}</button>
         </div>
         {{{content}}}
     </div>
+</template>
+
+<template id="pane_file_edit">
+    <div class="h-full flex flex-col gap-3">
+        <div class="flex items-center gap-2">
+            <button class="icon-btn shrink-0" data-js-function="_onFileCancel" title="Cancel">{{{iconBack}}}</button>
+            <span class="font-mono text-[12.5px] truncate" title="{{path}}">{{path}}</span>
+            <span class="ml-auto shrink-0 flex items-center gap-2">
+                <button class="btn-ghost" data-js-function="_onFileCancel">Cancel</button>
+                <button class="btn-primary" data-js-function="_onFileSave" title="Save (Ctrl+S)">Save</button>
+            </span>
+        </div>
+        <textarea id="file-editor" class="code-block !max-h-none flex-1 min-h-[60vh] w-full resize-none outline-none focus:border-hairline-strong text-[12px] !whitespace-pre" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+    </div>
+</template>
+
+<template id="pane_terminal">
+    <div class="flex items-center gap-2 h-9 px-3 border-b border-hairline text-[12px] text-ink-2 shrink-0">
+        <span id="term-dot" class="dot dot-held"></span>
+        <span id="term-status" class="truncate">Connecting…</span>
+        <span class="text-ink-3 truncate font-mono text-[11.5px]" title="{{cwd}}">· {{cwd}}</span>
+        <span class="ml-auto flex items-center gap-1 shrink-0">
+            <button class="btn-ghost h-7 px-2.5 text-[12px] hidden" data-js-function="_onTerminalRestart">{{{iconRefresh}}}<span>New shell</span></button>
+            <button class="btn-ghost h-7 px-2.5 text-[12px] hidden" data-js-function="_onTerminalKill" title="Stop the shell">{{{iconPower}}}<span>Stop</span></button>
+        </span>
+    </div>
+    <div class="term-host flex-1 min-h-0"><div id="term-host" class="h-full"></div></div>
 </template>
 
 <template id="pane_info">
@@ -452,6 +555,26 @@
                 <button class="btn-primary" data-js-function="_onFolderChoose" data-path="{{path}}">Use this folder</button>
             </div>
         </div>
+    </div>
+</template>
+
+<template id="prompt_dialog">
+    <div class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6" data-dialog>
+        <div class="absolute inset-0 bg-black/25 backdrop-blur-[3px]" data-js-function="_onDismiss"></div>
+        <form class="relative w-full sm:max-w-md flex flex-col rounded-t-3xl sm:rounded-3xl bg-surface shadow-float border border-hairline fade-up" data-prompt-form>
+            <div class="flex items-center gap-2 px-5 pt-5 pb-3">
+                <h2 class="text-[17px] font-semibold tracking-tight flex-1">{{title}}</h2>
+                <button type="button" class="icon-btn" data-js-function="_onDismiss" aria-label="Close">{{{iconClose}}}</button>
+            </div>
+            <label class="px-5 pb-4 block">
+                <span class="block text-[12.5px] text-ink-2 mb-1.5">{{label}}</span>
+                <input class="field" type="text" data-prompt-input autocomplete="off" spellcheck="false">
+            </label>
+            <div class="flex items-center justify-end gap-2 px-5 py-4 border-t border-hairline">
+                <button type="button" class="btn-ghost" data-js-function="_onDismiss">Cancel</button>
+                <button type="submit" class="btn-primary">{{confirm}}</button>
+            </div>
+        </form>
     </div>
 </template>
 

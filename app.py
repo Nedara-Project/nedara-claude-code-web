@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_socketio import SocketIO, join_room, leave_room
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -35,13 +36,16 @@ from security import (
     MIN_PASSWORD_LENGTH, AuditLog, AuthStore, LoginLimiter, apply_security_headers, csrf_token, csrf_valid,
     load_secret_key, write_private,
 )
+from terminal import TerminalError, TerminalManager
 from transcripts import EventCache, SessionIndex, is_session_id, read_events
+from uploads import AttachmentStore, UploadError, sniff_image
 from workspace import FileViewer, WorkspaceError, git_changes
 
 VERSION = json.loads((BASE_DIR / 'app.json').read_text())['version']
 PAGE_SIZE = 600
 TAIL_INTERVAL = 0.5
 SIDEBAR_INTERVAL = 2.0
+MB = 1024 * 1024
 
 log = logging.getLogger('nccw')
 
@@ -81,6 +85,7 @@ web_sessions = WebSessions(config.data_dir / 'web_sessions.json')
 index = SessionIndex(config, web_sessions)
 event_cache = EventCache()
 files = FileViewer(config)
+attachments = AttachmentStore(config.uploads_dir, config.upload_max_mb * MB, config.upload_retention_days)
 
 app = Flask(__name__)
 if config.behind_proxy:
@@ -125,6 +130,15 @@ usage_store = UsageStore(config.data_dir / 'usage.json')
 runners = RunnerManager(
     config, index, emit, lambda event, **kw: audit.write(event, **kw), on_usage=usage_store.update,
 )
+terminals = TerminalManager(config, emit)
+
+
+def terminal_enabled():
+    return config.terminal and not config.read_only
+
+
+def file_manager_enabled():
+    return config.file_viewer and config.file_manager and not config.read_only
 
 
 # ── Authentication ─────────────────────────────────────────────────────────
@@ -155,6 +169,13 @@ def login_required(view):
 @app.after_request
 def security_headers(response):
     return apply_security_headers(response)
+
+
+@app.errorhandler(413)
+def too_large(error):
+    uploading = request.endpoint in ('api_upload', 'api_file_upload')
+    limit = config.upload_max_mb if uploading else app.config['MAX_CONTENT_LENGTH'] // MB
+    return jsonify(error=f'This upload is too large (limit {limit} MB).'), 413
 
 
 # ── First-run setup ────────────────────────────────────────────────────────
@@ -303,7 +324,11 @@ def index_page():
 
 def _session_payload(item):
     state = runners.state_of(item['id'])
-    return {**item, 'run_state': state}
+    terminal = terminals.get(item['id'])
+    return {
+        **item, 'run_state': state, 'pending': len(runners.pending_requests(item['id'])),
+        'terminal': bool(terminal and terminal.alive),
+    }
 
 
 def _get_session_or_404(session_id):
@@ -331,6 +356,9 @@ def api_state():
         home=str(Path.home()),
         usage=usage_store.usage,
         file_viewer=config.file_viewer,
+        file_manager=file_manager_enabled(),
+        terminal=terminal_enabled(),
+        upload_max_mb=config.upload_max_mb,
         sessions=[_session_payload(s) for s in index.list()],
     )
 
@@ -384,6 +412,114 @@ def api_files(session_id):
         return jsonify(error=str(exc)), 400
 
 
+def _file_manager_session(session_id):
+    if not file_manager_enabled():
+        abort(404)
+    return _get_session_or_404(session_id)
+
+
+def _file_op(session_id, action, op):
+    """Run a file manager operation and audit it; errors become JSON 400s."""
+    item = _file_manager_session(session_id)
+    try:
+        result = op(item['cwd'])
+    except (WorkspaceError, OSError) as exc:
+        message = str(exc) if isinstance(exc, WorkspaceError) else (exc.strerror or str(exc))
+        return jsonify(error=message), 400
+    audit.write('file_' + action, ip=client_ip(), session_id=session_id)
+    return jsonify(ok=True, **(result or {}))
+
+
+@app.route('/api/sessions/<session_id>/files/download')
+@login_required
+def api_file_download(session_id):
+    if not config.file_viewer:
+        abort(404)
+    item = _get_session_or_404(session_id)
+    try:
+        path = files.download_path(item['cwd'], request.args.get('file', ''))
+    except (WorkspaceError, OSError) as exc:
+        return jsonify(error=str(exc)), 400
+    return send_file(path, as_attachment=True, download_name=path.name, max_age=0)
+
+
+@app.route('/api/sessions/<session_id>/files/upload', methods=['POST'])
+@login_required
+def api_file_upload(session_id):
+    item = _file_manager_session(session_id)
+    request.max_content_length = config.upload_max_mb * MB + MB
+    folder = request.args.get('path', '')
+    overwrite = request.args.get('overwrite') == '1'
+    saved = []
+    try:
+        for upload in request.files.getlist('file'):
+            saved.append(files.upload(item['cwd'], folder, upload.filename, upload.stream, overwrite=overwrite))
+    except FileExistsError as exc:
+        return jsonify(error=f'"{exc}" already exists in this folder.', exists=str(exc), saved=saved), 409
+    except (WorkspaceError, OSError) as exc:
+        return jsonify(error=str(exc) if isinstance(exc, WorkspaceError) else exc.strerror, saved=saved), 400
+    audit.write('file_upload', ip=client_ip(), session_id=session_id, count=len(saved))
+    return jsonify(ok=True, saved=saved)
+
+
+@app.route('/api/sessions/<session_id>/files/<action>', methods=['POST'])
+@login_required
+def api_file_action(session_id, action):
+    data = request.get_json(silent=True) or {}
+    folder, name, file = str(data.get('path') or ''), str(data.get('name') or ''), str(data.get('file') or '')
+    ops = {
+        'mkdir': lambda cwd: {'path': files.mkdir(cwd, folder, name)},
+        'create': lambda cwd: {'path': files.create(cwd, folder, name)},
+        'rename': lambda cwd: {'path': files.rename(cwd, file, name)},
+        'delete': lambda cwd: files.delete(cwd, file),
+        'save': lambda cwd: files.save(cwd, file, str(data.get('content') or '')),
+    }
+    if action not in ops:
+        abort(404)
+    return _file_op(session_id, action, ops[action])
+
+
+# ── Attachments ────────────────────────────────────────────────────────────
+
+@app.route('/api/uploads', methods=['POST'])
+@login_required
+def api_upload():
+    if config.read_only or not config.claude_cli:
+        return jsonify(error='This instance is read-only.'), 403
+    request.max_content_length = config.upload_max_mb * MB + MB
+    saved = []
+    try:
+        for upload in request.files.getlist('file'):
+            saved.append(attachments.save(upload.filename, upload.stream))
+    except UploadError as exc:
+        for item in saved:
+            attachments.discard(item['id'])
+        return jsonify(error=str(exc)), 400
+    if not saved:
+        return jsonify(error='No file received.'), 400
+    return jsonify(files=saved)
+
+
+@app.route('/api/uploads/<upload_id>/discard', methods=['POST'])
+@login_required
+def api_upload_discard(upload_id):
+    attachments.discard(upload_id)
+    return jsonify(ok=True)
+
+
+@app.route('/api/attachment')
+@login_required
+def api_attachment():
+    """An attachment named in a transcript: images inline (thumbnails), anything else downloaded."""
+    path = attachments.resolve_served(request.args.get('path', ''))
+    if not path:
+        abort(404)
+    image = sniff_image(path)
+    if image:
+        return send_file(path, mimetype=image, max_age=3600)
+    return send_file(path, as_attachment=True, download_name=path.name, max_age=0)
+
+
 @app.route('/api/folders')
 @login_required
 def api_folders():
@@ -419,7 +555,8 @@ def _call(coro):
 def api_send():
     data = request.get_json(silent=True) or {}
     prompt = (data.get('prompt') or '').strip()
-    if not prompt:
+    upload_ids = [str(u) for u in data.get('attachments') or [] if isinstance(u, str)]
+    if not prompt and not upload_ids:
         return jsonify(error='The message is empty.'), 400
     session_id = data.get('session_id') or None
     fork = bool(data.get('fork'))
@@ -436,15 +573,22 @@ def api_send():
     model = data.get('model') or ''
     if model and model not in config.models:
         return jsonify(error='Unknown model.'), 400
+    content = prompt
+    if upload_ids:
+        try:
+            content, _ = attachments.content_blocks(prompt, upload_ids)
+        except (UploadError, OSError) as exc:
+            return jsonify(error=str(exc)), 400
     new_id, error = _call(runners.send(
-        session_id=session_id, cwd=cwd, prompt=prompt, model=model, effort=effort,
+        session_id=session_id, cwd=cwd, prompt=content, model=model, effort=effort,
         permission_mode=data.get('permission_mode') or '', fork=fork,
     ))
     if error:
         return error
     if new_id != session_id:
         web_sessions.add(new_id, parent=session_id if fork else None)
-    audit.write('prompt', ip=client_ip(), session_id=new_id, fork=fork, resumed=bool(session_id), chars=len(prompt))
+    audit.write('prompt', ip=client_ip(), session_id=new_id, fork=fork, resumed=bool(session_id), chars=len(prompt),
+                attachments=len(upload_ids))
     return jsonify(session_id=new_id)
 
 
@@ -617,6 +761,7 @@ def on_connect(auth_data=None):
 @socketio.on('disconnect')
 def on_disconnect(reason=None):
     tailer.unsubscribe(request.sid)
+    terminals.detach_client(request.sid)
 
 
 @socketio.on('subscribe')
@@ -632,6 +777,77 @@ def on_subscribe(data):
 @socketio.on('unsubscribe')
 def on_unsubscribe(data=None):
     tailer.unsubscribe(request.sid)
+
+
+# ── Terminals ──────────────────────────────────────────────────────────────
+
+def _terminal_request(data):
+    """(session id, terminal) for a terminal event from an authenticated, attached client."""
+    if not is_authenticated() or not terminal_enabled():
+        return None, None
+    session_id = (data or {}).get('session_id')
+    if not is_session_id(session_id):
+        return None, None
+    terminal = terminals.get(session_id)
+    if not terminal or request.sid not in terminal.clients:
+        return session_id, None
+    return session_id, terminal
+
+
+@socketio.on('term_attach')
+def on_term_attach(data):
+    if not is_authenticated():
+        return False
+    data = data or {}
+    session_id = data.get('session_id')
+    if not terminal_enabled():
+        return {'error': 'The terminal is turned off on this instance.'}
+    if not is_session_id(session_id) or not index.get(session_id):
+        return {'error': 'Unknown session.'}
+    try:
+        terminal, created = terminals.open(session_id, index.get(session_id)['cwd'], data.get('cols'), data.get('rows'))
+    except TerminalError as exc:
+        return {'error': str(exc)}
+    terminal.clients.add(request.sid)
+    join_room(terminal.room)
+    terminal.resize(data.get('cols'), data.get('rows'))
+    if created:
+        audit.write('terminal_open', ip=client_ip(), session_id=session_id, shell=terminal.shell)
+    replay, position = terminal.replay()
+    return {'ok': True, 'created': created, 'replay': replay, 'pos': position, **terminal.info()}
+
+
+@socketio.on('term_detach')
+def on_term_detach(data):
+    session_id = (data or {}).get('session_id')
+    if not is_session_id(session_id):
+        return
+    terminal = terminals.get(session_id)
+    if terminal:
+        terminal.clients.discard(request.sid)
+    leave_room(f'term:{session_id}')
+
+
+@socketio.on('term_input')
+def on_term_input(data):
+    _, terminal = _terminal_request(data)
+    if terminal:
+        terminal.write(str(data.get('data') or '')[:65536])
+
+
+@socketio.on('term_resize')
+def on_term_resize(data):
+    _, terminal = _terminal_request(data)
+    if terminal:
+        terminal.resize(data.get('cols'), data.get('rows'))
+
+
+@socketio.on('term_kill')
+def on_term_kill(data):
+    session_id, terminal = _terminal_request(data)
+    if terminal:
+        audit.write('terminal_kill', ip=client_ip(), session_id=session_id)
+        socketio.start_background_task(terminal.kill)
 
 
 # ── Command line ───────────────────────────────────────────────────────────
@@ -723,10 +939,17 @@ def main():
         log.info('Started from inside a Claude Code session: %d inherited variables dropped.', detached)
     socketio.start_background_task(tailer.run)
     socketio.start_background_task(sidebar_loop)
+    removed = attachments.cleanup()
+    if removed:
+        log.info('%d attachments older than %d days deleted.', removed, config.upload_retention_days)
     log.info('Nedara Claude Code Web %s on http://%s:%s', VERSION, config.host, config.port)
+    # systemd stops the app with SIGTERM: leave through the cleanup below, so the
+    # shells (which ignore SIGTERM) and Claude processes end right away.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
     try:
         socketio.run(app, host=config.host, port=config.port, debug=False, allow_unsafe_werkzeug=True)
     finally:
+        terminals.shutdown()
         runners.shutdown()
 
 

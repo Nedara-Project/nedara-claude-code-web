@@ -6,6 +6,7 @@ import { createSidebar } from './widgets/sidebar.js';
 import { createConversation } from './widgets/conversation.js';
 import { createComposer } from './widgets/composer.js';
 import { createPane } from './widgets/pane.js';
+import { createTabs } from './widgets/tabs.js';
 
 function parseRoute() {
     const hash = window.location.hash.replace(/^#/, '');
@@ -49,6 +50,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     createSidebar();
+    createTabs();
     createConversation();
     createComposer();
     createPane();

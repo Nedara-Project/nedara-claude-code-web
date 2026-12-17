@@ -16,6 +16,7 @@ software this project works with.
 |---|---|---|
 | [NedaraJS](https://github.com/Nedara-Project/nedarajs) | `static/js/lib/nedarajs/` (git submodule) | MIT, see its `LICENSE` |
 | [Socket.IO client](https://github.com/socketio/socket.io) | `static/js/lib/socket.io/` | MIT, see `static/js/lib/socket.io/LICENSE` |
+| [xterm.js](https://github.com/xtermjs/xterm.js) and its fit addon | `static/js/lib/xterm/` | MIT, see `static/js/lib/xterm/LICENSE` |
 | [Inter](https://github.com/rsms/inter) font | `static/fonts/` | SIL Open Font License 1.1, see `static/fonts/LICENSE-Inter.txt` |
 | [Lucide](https://lucide.dev) icons (SVG paths) | `static/js/core.js` | ISC, with some icons derived from Feather under MIT; full text below |
 | [Tailwind CSS](https://tailwindcss.com) output | `static/css/app.css` | MIT (build tool only; generated CSS) |

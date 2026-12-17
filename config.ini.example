@@ -60,13 +60,31 @@ permission_timeout = 600
 idle_disconnect_minutes = 30
 
 [files]
-; Read-only file browser in the side pane.
+; File browser in the side pane, confined to the session folder.
 file_viewer = 1
+; 1 = the file browser can also upload, download, create, rename, edit and
+; delete files (never those of the deny list). 0 = browse and read only.
+file_manager = 1
 ; Larger files are cut.
 file_max_kb = 512
 ; Extra file patterns never shown, comma separated (added to the built-in list:
 ; .env, keys, certificates, SSH keys, .netrc, .pgpass, credentials...).
 denylist =
+; Largest file accepted as a message attachment or a file manager upload.
+upload_max_mb = 25
+; Message attachments (kept in data/uploads) are deleted after this many days.
+upload_retention_days = 30
+
+[terminal]
+; A shell per session, opened in the session folder from the side pane. Whoever
+; signs in gets a shell as the user running the app: 0 turns it off.
+enabled = 1
+; Shell to run (default: your login shell). It is started as a login shell.
+shell =
+; Output kept per terminal and replayed when a browser (re)attaches.
+scrollback_kb = 256
+; Terminals open at the same time, all sessions together.
+max_terminals = 16
 
 [security]
 ; Failed sign-ins allowed per client before a lockout.

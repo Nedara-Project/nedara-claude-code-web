@@ -124,6 +124,11 @@ def usage_from_report(report):
     }
 
 
+async def _single_message(content):
+    """A one-message stream for ClaudeSDKClient.query: a user turn made of content blocks."""
+    yield {'type': 'user', 'message': {'role': 'user', 'content': content}, 'parent_tool_use_id': None}
+
+
 class RunnerError(Exception):
     """An error meant to be shown to the web user as is."""
 
@@ -196,12 +201,16 @@ class Runner:
         await self.client.connect()
 
     async def send(self, prompt):
+        """Start a turn; `prompt` is a string or a list of content blocks (attachments)."""
         self.set_state('busy')
         self.task = asyncio.ensure_future(self._consume(prompt))
 
     async def _consume(self, prompt):
         try:
-            await self.client.query(prompt)
+            if isinstance(prompt, list):
+                await self.client.query(_single_message(prompt))
+            else:
+                await self.client.query(prompt)
             async for message in self.client.receive_response():
                 if isinstance(message, StreamEvent):
                     self._forward_stream(message.event)
@@ -323,6 +332,8 @@ class RunnerManager:
             cli_path=self.config.claude_cli or None,
             can_use_tool=runner.can_use_tool,
             include_partial_messages=True,
+            # Files attached from the web live there: Claude may read them without asking.
+            add_dirs=[str(self.config.uploads_dir)],
             stderr=lambda line: log.debug('[claude %s] %s', runner.session_id[:8], line),
         )
 

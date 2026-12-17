@@ -52,3 +52,52 @@ export function openFolderPicker(startPath, onChoose) {
     });
     return widget;
 }
+
+/**
+ * Asks for one line of text (a name). `onConfirm(value)` may be async; the
+ * dialog stays open when it returns false, so the user can fix the value.
+ */
+export function openPrompt({ title, label, value = '', confirm = 'OK', onConfirm }) {
+    const root = document.getElementById('dialog-root');
+    const widget = Nedara.createWidget({
+        selector: '#dialog-root',
+        events: {
+            'submit [data-prompt-form]': '_onSubmit',
+        },
+
+        start: function () {
+            this._keydown = (ev) => ev.key === 'Escape' && this._onDismiss();
+            document.addEventListener('keydown', this._keydown);
+            this.$selector.html(render('prompt_dialog', { title, label, confirm, iconClose: icon('close') }));
+            const input = this.$selector.find('[data-prompt-input]').get(0);
+            input.value = value;
+            input.focus();
+            // Select the name without its extension, as file managers do.
+            const dot = value.lastIndexOf('.');
+            input.setSelectionRange(0, dot > 0 ? dot : value.length);
+        },
+
+        _onSubmit: async function (ev) {
+            ev.preventDefault();
+            const input = this.$selector.find('[data-prompt-input]').get(0);
+            const text = input.value.trim();
+            if (!text) return;
+            const button = this.$selector.find('button[type="submit"]').get(0);
+            button.disabled = true;
+            const ok = await onConfirm(text);
+            if (ok === false) {
+                button.disabled = false;
+                input.focus();
+                return;
+            }
+            this._onDismiss();
+        },
+
+        _onDismiss: function () {
+            document.removeEventListener('keydown', this._keydown);
+            this.destroy();
+            root.innerHTML = '';
+        },
+    });
+    return widget;
+}

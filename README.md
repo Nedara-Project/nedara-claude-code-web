@@ -35,13 +35,23 @@ Socket.IO.
   browser as it happens.
 - **Continue or start sessions** with the model, effort and permission mode of your choice.
   Answers stream in as Claude types.
+- **Tabs**: keep several sessions open above the conversation and switch between them. Each
+  tab keeps its unsent message, attachments, scroll position and side pane; a dot shows
+  which ones are working or waiting for your answer. `[` and `]` go to the previous / next
+  tab, a middle click closes one. Tabs come back after a reload.
+- **Attachments**: attach files to a message with the paperclip, by pasting (screenshots)
+  or by dropping them on the conversation. Images are shown to Claude directly, every file
+  is also saved on this machine for its Read tool (PDF, text, code…).
 - **Permission prompts in the browser**: allow once, allow for the session, or deny.
   Claude's questions (`AskUserQuestion`) and plan approvals (`ExitPlanMode`) are answered
   the same way.
 - **Desktop-like transcript**: Markdown, collapsible tool calls with their output, edit
   diffs, the pinned task list (`update_plan`), turn summaries, pasted text and thinking.
-- **Side pane**: the git changes of the session folder, a read-only file browser and
-  session details.
+- **Side pane**, per session: the git changes of the session folder, a **file manager**
+  (browse, upload by button or drag and drop, download, new file or folder, rename, delete,
+  edit text files, mention a file in your message), a **terminal** (a shell in the session
+  folder, which keeps running when you switch tabs or close the pane) and session details.
+  The pane can be widened.
 - **Plan usage**: your 5-hour and weekly limits with their reset times, and usage credits, as Claude Code
   reports them on each turn run from the app, or on demand with the refresh button.
 - **No clash with Claude Desktop**: a session still open in another Claude process is
@@ -322,7 +332,11 @@ Every key is documented in [config.ini.example](config.ini.example). The main on
 | claude | `show_automated` | `0` | Also list Agent SDK sessions run by scripts and bots |
 | agent | `read_only` | `0` | Mirror sessions without ever sending anything |
 | agent | `allowed_permission_modes` | `default, acceptEdits, plan, auto` | Modes offered in the composer |
-| files | `file_viewer`, `denylist` | `1` | Read-only file browser and the files it never shows |
+| files | `file_viewer`, `denylist` | `1` | File browser and the files it never shows |
+| files | `file_manager` | `1` | Upload, download, create, rename, edit and delete in the file browser |
+| files | `upload_max_mb`, `upload_retention_days` | `25`, `30` | Size limit of attachments and uploads; how long attachments are kept |
+| terminal | `enabled` | `1` | A shell per session in the side pane |
+| terminal | `shell`, `max_terminals` | login shell, `16` | Shell to run, and how many may run at once |
 
 ## Claude Desktop sessions: what works and what does not
 
@@ -380,7 +394,7 @@ working on sessions Desktop does not hold, and starting new ones from any browse
 ```bash
 npm install
 npm run watch     # rebuild static/css/app.css on change
-npm run vendor    # refresh the Socket.IO client and the Inter font from node_modules
+npm run vendor    # refresh the Socket.IO client, xterm.js and the Inter font from node_modules
 ```
 
 The README screenshots come from a fictional demo workspace, never from real sessions:

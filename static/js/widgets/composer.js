@@ -1,6 +1,8 @@
 'use strict';
 
-import { Nedara, api, basename, bus, icon, isBusy, render, store, tildePath, toast } from '../core.js';
+import {
+    Nedara, api, basename, bus, formatBytes, icon, isBusy, remember, render, store, tildePath, toast, upload,
+} from '../core.js';
 import { openFolderPicker } from './dialogs.js';
 
 const MODE_LABELS = {
@@ -27,6 +29,8 @@ const EFFORT_DESCRIPTIONS = {
     max: 'Most thorough, slowest',
 };
 const PICKER_TITLES = { model: 'Model', effort: 'Effort', mode: 'Permissions' };
+const THUMB_MAX_BYTES = 5 * 1024 * 1024;
+let attachmentKeys = 0;
 
 function modelLabel(id) {
     const match = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id);
@@ -34,14 +38,6 @@ function modelLabel(id) {
     return `${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]}.${match[3]}`;
 }
 
-
-function remember(key, value) {
-    try {
-        if (value === undefined) return localStorage.getItem(`nccw-${key}`) || '';
-        localStorage.setItem(`nccw-${key}`, value);
-    } catch (e) { /* storage may be blocked */ }
-    return '';
-}
 
 export function createComposer() {
     return Nedara.createWidget({
@@ -53,6 +49,8 @@ export function createComposer() {
             'click [data-picker]': '_onPickerToggle',
             'click .picker-option': '_onPickerChoose',
             'keydown .picker-menu': '_onPickerKeydown',
+            'change #composer-file': '_onFileInput',
+            'paste #composer-input': '_onPaste',
         },
 
         start: function () {
@@ -60,10 +58,16 @@ export function createComposer() {
             this.session = null;
             this.cwd = remember('cwd') || store.config.roots[0];
             this.sending = false;
+            this.attachments = [];
+            this.drafts = new Map();
+            this.contextKey = null;
             this._buildChoices();
             this._render();
             bus.on('composer:context', (ctx) => this._setContext(ctx));
             bus.on('composer:send', (text) => this.sendText(text));
+            bus.on('composer:attach', (files) => this.addFiles(files));
+            bus.on('composer:insert', (text) => this._insert(text));
+            bus.on('tab:closed', (id) => this._dropDraft(id));
             document.addEventListener('click', (ev) => {
                 if (!ev.target.closest?.('[data-picker], .picker-menu')) this._closePicker();
             });
@@ -161,12 +165,15 @@ export function createComposer() {
                 folderHidden: '',
                 folder: basename(this.cwd),
                 iconFolder: icon('folder', 'size-3.5'),
+                iconAttach: icon('paperclip', 'size-4'),
+                attachHidden: cfg.read_only ? 'hidden' : '',
                 chevron: icon('down', 'size-3 shrink-0 opacity-60'),
                 iconSend: icon('send', 'size-4'),
                 hint: 'Enter to send · Shift + Enter for a new line',
             }));
             this.input = this.$selector.find('#composer-input').get(0);
             this.sendButton = this.$selector.find('#composer-send').get(0);
+            this.attachmentsEl = this.$selector.find('#composer-attachments').get(0);
             this._syncPickers();
             if (cfg.read_only) {
                 this.input.disabled = true;
@@ -178,6 +185,7 @@ export function createComposer() {
             const previous = this.session?.id;
             this.mode = ctx.mode;
             this.session = ctx.session || null;
+            this._switchDraft(this.mode === 'new' ? 'new' : this.session?.id);
             const folderButton = this.$selector.find('#composer-folder');
             folderButton.toggleClass('hidden', this.mode !== 'new');
             if (this.mode === 'new') {
@@ -209,7 +217,9 @@ export function createComposer() {
             const busy = this._busy();
             this.sendButton.innerHTML = busy ? icon('stop', 'size-4') : icon('send', 'size-4');
             this.sendButton.setAttribute('aria-label', busy ? 'Stop' : 'Send');
-            this.sendButton.disabled = !busy && (this.sending || !this.input.value.trim());
+            const uploading = this.attachments.some((a) => a.state === 'uploading');
+            const ready = this.attachments.some((a) => a.state === 'ready');
+            this.sendButton.disabled = !busy && (this.sending || uploading || (!this.input.value.trim() && !ready));
             this.input.placeholder = this._held()
                 ? 'Reply to continue in a copy…'
                 : (this.mode === 'new' ? 'Describe the task…' : 'Reply to Claude…');
@@ -265,7 +275,11 @@ export function createComposer() {
                 return;
             }
             const prompt = this.input.value.trim();
-            if (prompt) this.sendText(prompt, { fromInput: true });
+            if (this.attachments.some((a) => a.state === 'uploading')) {
+                toast('Wait for the attachments to finish uploading.', 'error');
+                return;
+            }
+            if (prompt || this.attachments.length) this.sendText(prompt, { fromInput: true });
         },
 
         /** Sends a prompt to the current (or a new) session; also used by turn-summary buttons. */
@@ -283,6 +297,8 @@ export function createComposer() {
                 permission_mode: this.prefs.mode,
             };
             const fork = this._held();
+            const sentAttachments = fromInput ? this.attachments.filter((a) => a.state === 'ready') : [];
+            if (sentAttachments.length) body.attachments = sentAttachments.map((a) => a.id);
             if (this.mode === 'new') body.cwd = this.cwd;
             else Object.assign(body, { session_id: this.session.id, fork });
 
@@ -292,6 +308,9 @@ export function createComposer() {
                 const result = await api('/api/send', { method: 'POST', body });
                 if (fromInput) {
                     this.input.value = '';
+                    // Sent attachments now belong to the transcript: keep their files.
+                    this.attachments = this.attachments.filter((a) => !sentAttachments.includes(a));
+                    this._renderAttachments();
                     this._onInput();
                 }
                 if (this.mode === 'new' || result.session_id !== this.session?.id) {
@@ -305,6 +324,144 @@ export function createComposer() {
                 this.sending = false;
                 this._syncButton();
             }
+        },
+
+        // ── Drafts: each tab keeps its unsent text and attachments ─────────
+
+        _switchDraft: function (key) {
+            if (key === this.contextKey) return;
+            if (this.contextKey) {
+                if (this.input.value || this.attachments.length) {
+                    this.drafts.set(this.contextKey, { text: this.input.value, attachments: this.attachments });
+                } else {
+                    this.drafts.delete(this.contextKey);
+                }
+            }
+            this.contextKey = key;
+            const draft = this.drafts.get(key);
+            this.input.value = draft?.text || '';
+            this.attachments = draft?.attachments || [];
+            this._renderAttachments();
+            this._onInput();
+        },
+
+        _dropDraft: function (key) {
+            const draft = this.drafts.get(key);
+            if (!draft) return;
+            this.drafts.delete(key);
+            draft.attachments.forEach((a) => this._discard(a));
+        },
+
+        _insert: function (text) {
+            const input = this.input;
+            const start = input.selectionStart ?? input.value.length;
+            const end = input.selectionEnd ?? input.value.length;
+            const before = input.value.slice(0, start);
+            const pad = before && !/\s$/.test(before) ? ' ' : '';
+            input.setRangeText(`${pad}${text} `, start, end, 'end');
+            input.focus();
+            this._onInput();
+        },
+
+        // ── Attachments ────────────────────────────────────────────────────
+
+        _onAttach: function () {
+            this.$selector.find('#composer-file').get(0)?.click();
+        },
+
+        _onFileInput: function (ev) {
+            const files = [...ev.currentTarget.files];
+            ev.currentTarget.value = '';
+            this.addFiles(files);
+        },
+
+        _onPaste: function (ev) {
+            const files = [...(ev.clipboardData?.files || [])];
+            if (!files.length) return;
+            ev.preventDefault();
+            // Pasted screenshots are all called image.png: number them.
+            this.addFiles(files.map((file, i) => (file.name === 'image.png' && file.type === 'image/png'
+                ? new File([file], `pasted-${Date.now()}${files.length > 1 ? `-${i + 1}` : ''}.png`, { type: file.type })
+                : file)));
+        },
+
+        /** Uploads files right away; they are sent with the next message. */
+        addFiles: function (files) {
+            if (store.config.read_only || !files?.length) return;
+            const limit = store.config.upload_max_mb * 1024 * 1024;
+            for (const file of files) {
+                if (file.size > limit) {
+                    toast(`${file.name} is larger than ${store.config.upload_max_mb} MB.`, 'error');
+                    continue;
+                }
+                const item = { key: `a${++attachmentKeys}`, name: file.name, size: file.size, state: 'uploading', thumb: '' };
+                this.attachments.push(item);
+                if (file.type.startsWith('image/') && file.size <= THUMB_MAX_BYTES) {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        item.thumb = String(reader.result);
+                        this._renderAttachments();
+                    };
+                    reader.readAsDataURL(file);
+                }
+                this._upload(item, file);
+            }
+            this._renderAttachments();
+            this._syncButton();
+            this.input.focus();
+        },
+
+        _upload: async function (item, file) {
+            try {
+                const { files } = await upload('/api/uploads', [file]);
+                Object.assign(item, { id: files[0].id, state: 'ready', inline: files[0].inline });
+                // Removed while uploading: the file is not needed any more.
+                if (!this._owned(item)) this._discard(item);
+            } catch (err) {
+                item.state = 'error';
+                toast(`${file.name}: ${err.message}`, 'error');
+                this._remove(item);
+            }
+            this._renderAttachments();
+            this._syncButton();
+        },
+
+        _owned: function (item) {
+            return this.attachments.includes(item) || [...this.drafts.values()].some((d) => d.attachments.includes(item));
+        },
+
+        _discard: function (item) {
+            if (item.id) api(`/api/uploads/${item.id}/discard`, { method: 'POST' }).catch(() => {});
+        },
+
+        _remove: function (item) {
+            this.attachments = this.attachments.filter((a) => a !== item);
+            for (const draft of this.drafts.values()) draft.attachments = draft.attachments.filter((a) => a !== item);
+        },
+
+        _onRemoveAttachment: function (ev) {
+            const item = this.attachments.find((a) => a.key === ev.currentTarget.dataset.key);
+            if (!item) return;
+            this._remove(item);
+            this._discard(item);
+            this._renderAttachments();
+            this._syncButton();
+        },
+
+        _renderAttachments: function () {
+            const el = this.attachmentsEl;
+            if (!el) return;
+            el.classList.toggle('hidden', !this.attachments.length);
+            el.innerHTML = this.attachments.map((a) => render('composer_attachment', {
+                key: a.key,
+                name: a.name,
+                meta: a.state === 'uploading' ? 'Uploading…' : formatBytes(a.size),
+                preview: a.thumb
+                    ? `<img src="${a.thumb}" alt="" class="size-8 rounded-md object-cover shrink-0">`
+                    : `<span class="flex items-center justify-center size-8 rounded-md bg-fill text-ink-3 shrink-0">${icon(a.state === 'uploading' ? 'spinner' : 'file', 'size-4')}</span>`,
+                iconClose: icon('close', 'size-3'),
+                state: a.state,
+            })).join('');
         },
     });
 }
